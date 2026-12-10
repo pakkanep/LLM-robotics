@@ -4,6 +4,8 @@ import time
 import pybullet as p
 
 from environment import TIME_STEP, setup_scene
+from robot import initialize_arm
+from skills import shift_cube_right, shift_cube_arc
 
 
 def main() -> None:
@@ -19,7 +21,12 @@ def main() -> None:
         raise RuntimeError("Could not connect to PyBullet.")
 
     try:
-        setup_scene(client_id)
+        robot_id, cube_ids = setup_scene(client_id)
+
+        initialize_arm(robot_id, client_id)
+
+        buttons = {}
+        button_values = {}
         if not args.headless:
             p.resetDebugVisualizerCamera(
                 cameraDistance=1.5,
@@ -29,9 +36,27 @@ def main() -> None:
                 physicsClientId=client_id,
             )
 
+            for name in cube_ids:
+                button = p.addUserDebugParameter(
+                    f"Move {name} cube right", 1, 0, 0, physicsClientId=client_id
+                )
+                buttons[name] = button
+                button_values[name] = p.readUserDebugParameter(
+                    button, physicsClientId=client_id
+                )
+
         print("Simulation running. Press Ctrl+C to stop.", flush=True)
+        action = None
         steps = 0
         while p.isConnected(client_id) and (args.steps is None or steps < args.steps):
+            for name, button in buttons.items():
+                value = p.readUserDebugParameter(button, physicsClientId=client_id)
+                if value != button_values[name] and action is None:
+                    action = shift_cube_arc(robot_id, client_id, cube_ids, name)
+                button_values[name] = value
+
+            if action is not None and next(action, None) is None:
+                action = None
             p.stepSimulation(physicsClientId=client_id)
             steps += 1
             if not args.headless or args.steps is None:

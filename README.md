@@ -20,9 +20,13 @@ python -m pip install -r requirements.txt
 python src/main.py
 ```
 
-The PyBullet window shows a fixed-base Franka Panda and a small cube dropping
-onto a ground plane. The simulation runs continuously. Press Ctrl+C in the
-terminal to stop it.
+The PyBullet window shows a fixed-base Franka Panda and three colored cubes.
+Click **Move red cube right**, **Move green cube right**, or **Move blue cube
+right** in the debug panel. The arm grasps the selected cube, lifts it, and
+places it 10 cm farther along world +Y, which takes it toward the right side
+of the initial camera view. Each move takes about eight simulated seconds.
+Wait for the placement result in the terminal before starting another move.
+Press Ctrl+C in the terminal to stop.
 
 For a quick check without a display:
 
@@ -35,16 +39,16 @@ as fast as the machine allows.
 
 ## How the scene works
 
-- `src/environment.py` configures physics and loads the plane, Panda and cube
+- `src/environment.py` configures physics and loads the plane, Panda and cubes
   from PyBullet's bundled assets. `src/main.py` owns the connection, camera,
   stepping loop and cleanup.
 - The world frame uses metres with +Z pointing up. The Panda base is at the
-  origin and the cube starts at `(0.45, 0.10, 0.10)`, about 46 cm horizontally
-  from the base. Its initial height lets gravity visibly pull it onto the plane.
+  origin and the cubes start 10 cm above the plane so gravity visibly pulls
+  them down before the arm picks them up.
 - Each physics step advances simulated time by 1/240 second. PyBullet applies
   gravity along −Z and resolves contact between the cube and plane. The GUI
   loop pauses between steps to approximate real-time playback.
 - A joint position describes an angle for a rotating arm joint or a displacement
-  for a sliding gripper joint. Inverse kinematics will later compute arm joint
-  positions for a desired hand pose. This phase loads the model and steps the
-  scene.
+  for a sliding gripper joint. `src/robot.py` uses inverse kinematics to
+  compute arm joint targets for a desired hand pose. `src/skills.py` sequences
+  those poses and finger commands to pick up and place a cube.

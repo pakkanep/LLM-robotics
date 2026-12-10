@@ -3,7 +3,7 @@ import time
 
 import pybullet as p
 
-from controller import SKILLS, start_command
+from controller import SKILLS, prepare_plan, start_command
 from environment import TIME_STEP, setup_scene
 from robot import initialize_arm
 
@@ -12,11 +12,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headless", action="store_true", help="Run without a window.")
     parser.add_argument("--steps", type=int, help="Stop after this many physics steps.")
-    parser.add_argument("--instruction", help="Ask OpenAI to plan one cube move.")
+    parser.add_argument(
+        "--instruction", action="append", default=[],
+        help="Add one cube move to the OpenAI plan. Repeat to run moves in order.",
+    )
     args = parser.parse_args()
     if args.steps is not None and args.steps < 1:
         parser.error("--steps must be positive")
-    if args.instruction is not None and not args.instruction.strip():
+    if any(not instruction.strip() for instruction in args.instruction):
         parser.error("--instruction must contain text")
 
     client_id = p.connect(p.DIRECT if args.headless else p.GUI)
@@ -30,24 +33,20 @@ def main() -> None:
 
         action = None
         ready_step = 0
-        if args.instruction is not None:
-            from planner import plan_instruction
+        if args.instruction:
+            from planner import plan_instructions
 
-            print("Requesting a robot command from OpenAI.", flush=True)
+            print(f"Requesting one plan for {len(args.instruction)} instruction(s).", flush=True)
             try:
-                command = plan_instruction(
+                plan = plan_instructions(
                     args.instruction,
                     {name: details for name, (details, _) in SKILLS.items()},
                     list(cube_ids),
                 )
-                action = start_command(command, robot_id, client_id, cube_ids)
+                action = prepare_plan(plan, len(args.instruction), robot_id, client_id, cube_ids)
             except ValueError as exc:
                 parser.error(str(exc))
-            if action is None:
-                print("The planner selected no action.", flush=True)
-            else:
-                print(f"Accepted robot command: {command}", flush=True)
-                ready_step = round(1 / TIME_STEP)
+            ready_step = round(1 / TIME_STEP)
 
         buttons = {}
         button_values = {}
@@ -92,6 +91,8 @@ def main() -> None:
             steps += 1
             if not args.headless or args.steps is None:
                 time.sleep(TIME_STEP)
+        if args.steps is not None and steps >= args.steps and action is not None:
+            print("Simulation step limit reached while a move or plan was active.", flush=True)
     except KeyboardInterrupt:
         pass
     finally:

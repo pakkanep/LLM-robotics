@@ -86,3 +86,20 @@ python src/main.py --instruction "Move the green cube 90 degrees clockwise aroun
 - A 360-degree command requests one lap through 24 waypoints while carrying the cube. The
 current inverse kinematics controller may miss waypoints on large arcs and
 stop partway through. The terminal reports the last confirmed angle.
+
+### Run a sequence of moves
+
+Pass one `--instruction` per move, in execution order:
+
+```bash
+python src/main.py \
+  --instruction "Move the red cube 90 degrees counterclockwise around the arm" \
+  --instruction "Move the green cube 90 degrees counterclockwise around the arm" \
+  --instruction "Move the blue cube 90 degrees counterclockwise around the arm"
+```
+
+The planner sends the full list in one OpenAI request. The controller checks
+every command before any move starts, then runs the moves in the same scene.
+Each skill reads the current cube position when it starts. A failed grasp,
+missed waypoint, or placement more than 2 cm from the target stops the
+sequence. The terminal identifies the failed command and the number skipped.

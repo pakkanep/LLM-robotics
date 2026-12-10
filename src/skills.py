@@ -20,70 +20,8 @@ def shift_cube_right(
     name: str
 ) -> Iterator[int]:
     """Grasp a cube and shift it along world +Y using finger contact."""
-    cube_id = cube_ids[name]
-    (x, y, z), _ = p.getBasePositionAndOrientation(cube_id, physicsClientId=client_id)
-    destination = (x, y + RIGHT_SHIFT)
-    # Keep repeat moves inside the workspace used by this floor-level demo.
-    if math.hypot(*destination) > 0.72:
-        print(f"{name.capitalize()} cube is too close to the edge of the demo workspace.")
-        return
-
-    for other_id in cube_ids.values():
-        if other_id != cube_id:
-            position, _ = p.getBasePositionAndOrientation( other_id, physicsClientId=client_id )
-            
-            if math.dist( position[:2], destination ) < 0.075:
-                print(f"The destination for the {name} cube is occupied.")
-                return
-
-    orientation = p.getQuaternionFromEuler( (math.pi, 0, math.pi / 4) )
-    above_cube = (x, y, z + 0.15)
-    above_destination = (*destination, z + 0.15)
-
-    set_gripper_opening(robot_id, client_id, 0.04)
-    move_arm(robot_id, client_id, above_cube, orientation)
-
-    yield from range(STEPS_PER_STAGE)
-
-    move_arm(robot_id, client_id, (x, y, z), orientation)
-    yield from range(STEPS_PER_STAGE)
-    set_gripper_opening(robot_id, client_id, 0.0)
-    yield from range(STEPS_PER_STAGE)
-
-    contacts = p.getContactPoints(robot_id, cube_id, physicsClientId=client_id)
-    touching_links = {contact[3] for contact in contacts if contact[9] > 0}
-    if not touching_links.issuperset(FINGER_JOINTS):
-        set_gripper_opening(robot_id, client_id, 0.04)
-        move_arm(robot_id, client_id, above_cube, orientation)
-        yield from range(STEPS_PER_STAGE)
-        print(f"Could not grasp the {name} cube with both fingers.")
-        return
-
-    move_arm(robot_id, client_id, above_cube, orientation)
-    yield from range(STEPS_PER_STAGE)
-    (lift_x, lift_y, lift_z), _ = p.getBasePositionAndOrientation(
-        cube_id, physicsClientId=client_id
-    )
-    if lift_z < z + 0.08:
-        set_gripper_opening(robot_id, client_id, 0.04)
-        print(f"Could not lift the {name} cube.")
-        return
-
-    # Compensate for small differences between the grasp point and cube center.
-    place_x = destination[0] - (lift_x - x)
-    place_y = destination[1] - (lift_y - y)
-    move_arm(robot_id, client_id, (place_x, place_y, above_destination[2]), orientation)
-    yield from range(STEPS_PER_STAGE)
-    move_arm(robot_id, client_id, (place_x, place_y, z + 0.003), orientation)
-    yield from range(STEPS_PER_STAGE)
-    set_gripper_opening(robot_id, client_id, 0.04)
-    yield from range(STEPS_PER_STAGE)
-    move_arm(robot_id, client_id, above_destination, orientation)
-    yield from range(STEPS_PER_STAGE)
-
-    position, _ = p.getBasePositionAndOrientation(cube_id, physicsClientId=client_id)
-    error_cm = math.dist(position[:2], destination) * 100
-    print(f"{name.capitalize()} cube placement error: {error_cm:.1f} cm.")
+    (x, y, z), _ = p.getBasePositionAndOrientation(cube_ids[name], physicsClientId=client_id)
+    yield from _carry_cube(robot_id, client_id, cube_ids, name, (x, y, z), [(x, y + RIGHT_SHIFT)])
 
 
 def shift_cube_arc(
@@ -92,41 +30,70 @@ def shift_cube_arc(
     cube_ids: dict[str, int],
     name: str
 ) -> Iterator[int]:
-    """Grasp a cube and shift it along world+X, world +Y using finger contact."""
+    """Move a cube to the next position on its circle around the base."""
     cube_id = cube_ids[name]
     (x, y, z), _ = p.getBasePositionAndOrientation(cube_id, physicsClientId=client_id)
     radius = math.hypot(x, y)
-    if radius < 0.05:  # 5 cm from the base center
+    if radius < 0.05:
         print(f"The {name} cube is too close to the base for an arc move.")
         return
-    
-    angle = math.atan2(y, x)
-    next_angle = angle + ARC_SHIFT / radius
+    angle = math.atan2(y, x) + ARC_SHIFT / radius
+    destination = (radius * math.cos(angle), radius * math.sin(angle))
+    yield from _carry_cube(robot_id, client_id, cube_ids, name, (x, y, z), [destination])
 
-    destination = (
-        radius * math.cos(next_angle),
-        radius * math.sin(next_angle),
-    )
-    # Keep repeat moves inside the workspace used by this floor-level demo.
+
+def orbit_cube(
+    robot_id: int, client_id: int, cube_ids: dict[str, int], name: str, degrees: float
+) -> Iterator[int]:
+    """Carry the cube around the base through waypoints on a horizontal circle."""
+    if not 0 < abs(degrees) <= 360:
+        raise ValueError("Orbit degrees must be a nonzero number from -360 to 360.")
+    start, _ = p.getBasePositionAndOrientation(cube_ids[name], physicsClientId=client_id)
+    x, y, _ = start
+    radius = math.hypot(x, y)
+    if radius < 0.05:
+        print(f"The {name} cube is too close to the base for an arc move.")
+        return
+
+    start_angle = math.atan2(y, x)
+    segments = math.ceil(abs(degrees) / 15)
+    waypoints = []
+    for step in range(1, segments + 1):
+        angle = start_angle + math.radians(degrees) * step / segments
+        waypoints.append((radius * math.cos(angle), radius * math.sin(angle)))
+    yield from _carry_cube(robot_id, client_id, cube_ids, name, start, waypoints, degrees)
+
+
+def _carry_cube(
+    robot_id: int,
+    client_id: int,
+    cube_ids: dict[str, int],
+    name: str,
+    start: tuple[float, float, float],
+    waypoints: list[tuple[float, float]],
+    orbit_degrees: float | None = None,
+) -> Iterator[int]:
+    cube_id = cube_ids[name]
+    x, y, z = start
+    destination = waypoints[-1]
+    # Keep moves inside the workspace used by this floor-level demo.
     if math.hypot(*destination) > 0.72:
         print(f"{name.capitalize()} cube is too close to the edge of the demo workspace.")
         return
 
     for other_id in cube_ids.values():
         if other_id != cube_id:
-            position, _ = p.getBasePositionAndOrientation( other_id, physicsClientId=client_id )
-            
-            if math.dist( position[:2], destination ) < 0.075:
+            position, _ = p.getBasePositionAndOrientation(other_id, physicsClientId=client_id)
+            if math.dist(position[:2], destination) < 0.075:
                 print(f"The destination for the {name} cube is occupied.")
                 return
 
-    orientation = p.getQuaternionFromEuler( (math.pi, 0, math.pi / 4) )
+    orientation = p.getQuaternionFromEuler((math.pi, 0, math.pi / 4))
     above_cube = (x, y, z + 0.15)
-    above_destination = (*destination, z + 0.15)
 
     set_gripper_opening(robot_id, client_id, 0.04)
     move_arm(robot_id, client_id, above_cube, orientation)
-    
+
     yield from range(STEPS_PER_STAGE)
 
     move_arm(robot_id, client_id, (x, y, z), orientation)
@@ -154,15 +121,37 @@ def shift_cube_arc(
         return
 
     # Compensate for small differences between the grasp point and cube center.
-    place_x = destination[0] - (lift_x - x)
-    place_y = destination[1] - (lift_y - y)
-    move_arm(robot_id, client_id, (place_x, place_y, above_destination[2]), orientation)
-    yield from range(STEPS_PER_STAGE)
+    offset = (lift_x - x, lift_y - y)
+    last_reached = (x, y)
+    for index, waypoint in enumerate(waypoints, start=1):
+        target = (waypoint[0] - offset[0], waypoint[1] - offset[1], z + 0.15)
+        move_arm(robot_id, client_id, target, orientation)
+        yield from range(STEPS_PER_STAGE)
+        if orbit_degrees is not None:
+            carried, _ = p.getBasePositionAndOrientation(cube_id, physicsClientId=client_id)
+            completed = abs(orbit_degrees) * (index - 1) / len(waypoints)
+            if carried[2] < z + 0.08:
+                set_gripper_opening(robot_id, client_id, 0.04)
+                print(f"Orbit stopped after {completed:g} degrees. The {name} cube slipped.")
+                return
+            if math.dist(carried[:2], waypoint) > 0.035:
+                print(f"Orbit stopped after {completed:g} degrees. The arm missed a waypoint.")
+                destination = last_reached
+                move_arm(
+                    robot_id, client_id,
+                    (destination[0] - offset[0], destination[1] - offset[1], z + 0.15),
+                    orientation,
+                )
+                yield from range(STEPS_PER_STAGE)
+                break
+        last_reached = waypoint
+
+    place_x, place_y = destination[0] - offset[0], destination[1] - offset[1]
     move_arm(robot_id, client_id, (place_x, place_y, z + 0.003), orientation)
     yield from range(STEPS_PER_STAGE)
     set_gripper_opening(robot_id, client_id, 0.04)
     yield from range(STEPS_PER_STAGE)
-    move_arm(robot_id, client_id, above_destination, orientation)
+    move_arm(robot_id, client_id, (*destination, z + 0.15), orientation)
     yield from range(STEPS_PER_STAGE)
 
     position, _ = p.getBasePositionAndOrientation(cube_id, physicsClientId=client_id)

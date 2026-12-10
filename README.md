@@ -1,53 +1,49 @@
-
-
 # LLM-Controlled Robotic Arm in PyBullet
 
 This project asks how the abstraction level of robotic actions affects the
 reliability and computational efficiency of LLM-based robot control.
 
+## Control with natural-language instructions
+
+"Move the green cube to the right" or "Move the green cube 90 degrees clockwise around the arm"
+
 
 ![Franka Panda and three colored cubes in PyBullet](docs/images/pybullet-scene.png)
 
-## Plan for LLM Integration
+## LLM Control
 
-The LLM will translate natural-language instructions into structured robot
+The LLM translates natural-language instructions into structured robot
 commands. The Python controller will validate those commands and execute them
 in PyBullet using the existing arm controller and manipulation skills.
 
 ### Where the model runs
 
-- **Local model:** Run a pretrained model on the same machine using Ollama.
-  The Python planner sends HTTP requests to the local Ollama server.
-- **Remote model:** Send HTTPS requests to a hosted model API. PyBullet and
-  the robot controller still run locally.
+- **Remote model** The planner uses the OpenAI Responses API. PyBullet and
+  the robot controller run locally.
+- **Local model** A future Ollama planner could return the same command format.
 
 
-<!-- ### Implementation steps
+## How this works
 
-1. **Verify the scripted baseline.** Run the same cube moves directly in Python
-   and record which ones succeed and how close each cube lands to its target.
-2. **Add high-level planning.** Give the model the available skills and cube
-   names. For “Move the green cube to the right,” expect a response such as
-   `{"action": "shift_cube_right", "cube": "green"}`. Print the response first,
-   then connect valid commands to the same skill the GUI button uses.
-3. **Add low-level planning.** Give the model the cube positions and grasp-point
-   pose. Have it choose Cartesian hand targets and gripper commands. Reuse the
-   existing inverse kinematics and motor control.
-4. **Report execution results.** Return observations such as the final cube
-   position, placement error, or a failed grasp. These observations can inform
-   the model’s next action in a closed-loop trial. -->
+The user provides an instruction such as “Move the green cube to the right.” The OpenAI planner translates it into a structured command:
 
-### Evaluation
+```json
+{"action": "shift_cube_right", "cube": "green"}
+```
 
-Compare high-level and low-level control with the same model, task instructions,
-and initial scenes. Record task success, invalid commands, model response time,
-total task time, and token usage. Track whether the model chose the intended
-action separately from whether the arm completed it successfully.
+The controller checks that the action is supported and the cube exists, then dispatches the command to a scripted skill. The skill uses inverse kinematics and gripper control to grasp, lift, carry, and release the cube. PyBullet simulates the grasp through finger contact and reports the placement error after the move. Ambiguous or unsupported instructions can produce `no_action`.
+
+| Module | Responsibility |
+| --- | --- |
+| `src/environment.py` | Set up the physics scene, Panda, and colored cubes |
+| `src/robot.py` | Control arm joints and fingers and solve inverse kinematics |
+| `src/skills.py` | Execute scripted pick-and-place sequences |
+| `src/controller.py` | Validate commands and dispatch skills from GUI or LLM input |
+| `src/planner.py` | Request structured commands from OpenAI |
+| `src/main.py` | Run the simulation loop and handle GUI and command-line input |
 
 
 ## Setup
-
-From the repository root, using Python 3.10:
 
 ```bash
 python3 -m venv .venv
@@ -55,26 +51,38 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-## Run the simulation
+## Run the simulation with GUI controls (requires no API key)
 
 ```bash
 python src/main.py
 ```
 
-The PyBullet window shows a fixed-base Franka Panda and three colored cubes.
-Click **Move red cube right**, **Move green cube right**, or **Move blue cube
-right** in the debug panel. The arm grasps the selected cube, lifts it, and
-places it 10 cm farther along world +Y, which takes it toward the right side
-of the initial camera view. Each move takes about eight simulated seconds.
-Wait for the placement result in the terminal before starting another move.
-Press Ctrl+C in the terminal to stop.
+Click **Orbit red cube 90 deg CCW**, **Orbit green cube 90 deg CCW**, or
+**Orbit blue cube 90 deg CCW** to carry that cube a quarter turn
+counterclockwise around the Panda's base, viewed from above.
+
+## Send an instruction through OpenAI
+
+Create an API key in your OpenAI API project and set it in the current shell.
 
 
-For a quick check without a display:
+## Run with a natural-language instruction
 
 ```bash
-python src/main.py --headless --steps 240
+python src/main.py --instruction "Move the green cube to the right"
+```
+To move a cube through a specified angle around the base:
+
+```bash
+python src/main.py --instruction "Move the green cube 90 degrees clockwise around the arm"
 ```
 
-This advances one simulated second and exits. A bounded headless run advances
-as fast as the machine allows.
+- The planner uses `orbit_cube` with a signed angle in degrees. 
+
+- Positive means counterclockwise viewed from above.
+
+- Negative means clockwise.
+
+- A 360-degree command requests one lap through 24 waypoints while carrying the cube. The
+current inverse kinematics controller may miss waypoints on large arcs and
+stop partway through. The terminal reports the last confirmed angle.

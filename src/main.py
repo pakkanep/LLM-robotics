@@ -3,18 +3,21 @@ import time
 
 import pybullet as p
 
+from controller import SKILLS, start_command
 from environment import TIME_STEP, setup_scene
 from robot import initialize_arm
-from skills import shift_cube_right, shift_cube_arc
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headless", action="store_true", help="Run without a window.")
     parser.add_argument("--steps", type=int, help="Stop after this many physics steps.")
+    parser.add_argument("--instruction", help="Ask OpenAI to plan one cube move.")
     args = parser.parse_args()
     if args.steps is not None and args.steps < 1:
         parser.error("--steps must be positive")
+    if args.instruction is not None and not args.instruction.strip():
+        parser.error("--instruction must contain text")
 
     client_id = p.connect(p.DIRECT if args.headless else p.GUI)
     if client_id < 0:
@@ -24,6 +27,27 @@ def main() -> None:
         robot_id, cube_ids = setup_scene(client_id)
 
         initialize_arm(robot_id, client_id)
+
+        action = None
+        ready_step = 0
+        if args.instruction is not None:
+            from planner import plan_instruction
+
+            print("Requesting a robot command from OpenAI.", flush=True)
+            try:
+                command = plan_instruction(
+                    args.instruction,
+                    {name: details for name, (details, _) in SKILLS.items()},
+                    list(cube_ids),
+                )
+                action = start_command(command, robot_id, client_id, cube_ids)
+            except ValueError as exc:
+                parser.error(str(exc))
+            if action is None:
+                print("The planner selected no action.", flush=True)
+            else:
+                print(f"Accepted robot command: {command}", flush=True)
+                ready_step = round(1 / TIME_STEP)
 
         buttons = {}
         button_values = {}
@@ -37,25 +61,32 @@ def main() -> None:
             )
 
             for name in cube_ids:
-                button = p.addUserDebugParameter(
-                    f"Move {name} cube right", 1, 0, 0, physicsClientId=client_id
+                controls = (
+                    (f"Move {name} cube around base", {"action": "shift_cube_arc", "cube": name}),
+                    (
+                        f"Orbit {name} cube 90 deg CCW",
+                        {"action": "orbit_cube", "cube": name, "degrees": 90},
+                    ),
                 )
-                buttons[name] = button
-                button_values[name] = p.readUserDebugParameter(
-                    button, physicsClientId=client_id
-                )
+                for label, command in controls:
+                    button = p.addUserDebugParameter(
+                        label, 1, 0, 0, physicsClientId=client_id
+                    )
+                    buttons[button] = command
+                    button_values[button] = p.readUserDebugParameter(
+                        button, physicsClientId=client_id
+                    )
 
         print("Simulation running. Press Ctrl+C to stop.", flush=True)
-        action = None
         steps = 0
         while p.isConnected(client_id) and (args.steps is None or steps < args.steps):
-            for name, button in buttons.items():
+            for button, command in buttons.items():
                 value = p.readUserDebugParameter(button, physicsClientId=client_id)
-                if value != button_values[name] and action is None:
-                    action = shift_cube_arc(robot_id, client_id, cube_ids, name)
-                button_values[name] = value
+                if value != button_values[button] and action is None:
+                    action = start_command(command, robot_id, client_id, cube_ids)
+                button_values[button] = value
 
-            if action is not None and next(action, None) is None:
+            if action is not None and steps >= ready_step and next(action, None) is None:
                 action = None
             p.stepSimulation(physicsClientId=client_id)
             steps += 1
